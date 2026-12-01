@@ -101,7 +101,7 @@ const WorktreeAddRepositoryTool = Tool.make("t3_worktree_add_repository", {
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, false)
   .annotate(Tool.OpenWorld, true)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWithoutTrackedRepositories);
 
 export const WorktreeToolkit = Toolkit.make(
   WorktreeHandoffTool,

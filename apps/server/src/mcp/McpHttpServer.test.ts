@@ -74,6 +74,9 @@ import { PreviewToolkit } from "./toolkits/preview/tools.ts";
 import { PreviewControlsToolkit } from "./toolkits/previewControls/tools.ts";
 import { ProjectToolkit } from "./toolkits/project/tools.ts";
 import { ThreadToolkit } from "./toolkits/thread/tools.ts";
+import * as WorktreeHandlers from "./toolkits/worktree/handlers.ts";
+import { WorktreeToolkit } from "./toolkits/worktree/tools.ts";
+import * as WorktreeMcpService from "./WorktreeMcpService.ts";
 
 const environmentId = EnvironmentId.make("environment-mcp-test");
 const threadId = ThreadId.make("thread-mcp-test");
@@ -2018,7 +2021,7 @@ it.effect("offers agent feedback tools only while the setting is on, to every cl
 );
 
 it.effect(
-  "lists watch tools only to threads that are not delegated children, and forge tools only where the project has a forge",
+  "lists watch tools only to threads that are not delegated children, forge tools only where the project has a forge, and repository tools only where it tracks repositories",
   () =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -2042,9 +2045,13 @@ it.effect(
           ["parentToken", scopeFor("parentToken", false)],
           ["childToken", scopeFor("childToken", true)],
           ["noForgeToken", scopeFor("noForgeToken", false)],
+          ["multiRepoToken", scopeFor("multiRepoToken", false)],
         ]);
         const serverLayer = McpHttpServer.layerMcpTransport(
-          McpHttpServer.layerPullRequestsToolkit,
+          Layer.mergeAll(
+            McpHttpServer.layerPullRequestsToolkit,
+            McpHttpServer.toolkitRegistration(WorktreeToolkit, WorktreeHandlers.layer),
+          ),
         ).pipe(
           Layer.provide(ServerSettings.layerTest()),
           Layer.provide(
@@ -2055,7 +2062,16 @@ it.effect(
           Layer.provide(
             Layer.mergeAll(
               McpToolAccessTestkit.liveThreadsLayer,
-              Layer.mock(ProjectService.ProjectService)({}),
+              Layer.mock(ProjectService.ProjectService)({
+                getById: (projectId) =>
+                  Effect.succeedSome({
+                    trackedFolders:
+                      projectId === "project-multiRepoToken"
+                        ? [{ name: "web", path: "/project/web" }]
+                        : [],
+                  } as never),
+              }),
+              Layer.mock(WorktreeMcpService.WorktreeMcpService)({}),
               Layer.mock(PullRequestReviewGuideService.PullRequestReviewGuideService)({}),
               Layer.mock(PullRequestService.PullRequestService)({
                 servesProject: (projectId) => Effect.succeed(projectId !== "project-noForgeToken"),
@@ -2135,6 +2151,9 @@ it.effect(
         expect(
           noForgeTools.filter((name) => name.startsWith("pull_request_") || name.startsWith("ci_")),
         ).toEqual([]);
+        expect(parentTools).toContain("t3_worktree_status");
+        expect(parentTools).not.toContain("t3_worktree_add_repository");
+        expect(yield* listedTools("multiRepoToken")).toContain("t3_worktree_add_repository");
       }),
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

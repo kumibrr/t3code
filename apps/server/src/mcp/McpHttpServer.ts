@@ -42,6 +42,7 @@ import * as MilestoneEvents from "../milestones/MilestoneEvents.ts";
 import * as ThreadCommandExecutor from "../orchestration-v2/ThreadCommandExecutor.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import * as ProjectService from "../project/ProjectService.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import * as PullRequestWatchService from "../pullRequest/PullRequestWatchService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
@@ -298,8 +299,9 @@ const linkedEnvironmentsOff = HttpServerResponse.jsonUnsafe(
   { status: 403, headers: { "cache-control": "no-store" } },
 );
 
-// Unanswered by then, the request goes on with forge tools listed, as when the lookup fails.
-const FORGE_LOOKUP_WAIT = Duration.seconds(1);
+// Unanswered by then, the request goes on as when the lookup fails: forge tools listed, and the
+// tools for tracked repositories not.
+const PROJECT_LOOKUP_WAIT = Duration.seconds(1);
 
 const makeMcpAuthMiddleware = Effect.gen(function* () {
   const registry = yield* McpSessionRegistry.McpSessionRegistry;
@@ -361,6 +363,32 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
             Effect.orElseSucceed(() => undefined),
           ),
   });
+  const projects = yield* Effect.serviceOption(ProjectService.ProjectService);
+  // Read like the forge: a repository the project starts tracking shows the tools within a minute.
+  const tracksRepositoriesOfThread = yield* Cache.make({
+    capacity: 1_000,
+    timeToLive: Duration.minutes(1),
+    lookup: (threadId: ThreadId): Effect.Effect<boolean | undefined> =>
+      Option.isNone(projects) || Option.isNone(projections)
+        ? Effect.undefined
+        : projections.value.getThreadShell(threadId).pipe(
+            Effect.flatMap((thread) =>
+              thread === null ? Effect.succeedNone : projects.value.getById(thread.projectId),
+            ),
+            Effect.map(Option.exists((project) => (project.trackedFolders?.length ?? 0) > 0)),
+            // It only decides what is listed: whatever goes wrong, the request goes on.
+            Effect.catchCause(() => Effect.undefined),
+          ),
+  });
+  // A hung forge CLI must not hold the request past the client's connect timeout, and an
+  // abandoned wait must not interrupt the lookup, or every retry starts it over.
+  const answered = <A>(lookup: Effect.Effect<A | undefined>) =>
+    lookup.pipe(
+      Effect.forkIn(lookupScope),
+      Effect.flatMap(Fiber.join),
+      Effect.timeoutOption(PROJECT_LOOKUP_WAIT),
+      Effect.map(Option.getOrUndefined),
+    );
   const authenticateRequest = Effect.fn("McpHttpServer.authenticateRequest")(function* (
     request: HttpServerRequest.HttpServerRequest,
   ) {
@@ -394,16 +422,15 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     const { linkedEnvironments, agentFeedback, workflows } = yield* settingsFlags;
     if (limited.client?.linked === true && !linkedEnvironments) return linkedEnvironmentsOff;
     const origin = Option.getOrUndefined(Option.map(requestUrl(request), (url) => url.origin));
-    // A hung forge CLI must not hold the request past the client's connect timeout, and an
-    // abandoned wait must not interrupt the lookup, or every retry starts it over.
-    const forge =
+    const [forge, trackedRepositories] =
       limited.thread === undefined
-        ? undefined
-        : yield* Cache.get(forgeOfThread, limited.thread.threadId).pipe(
-            Effect.forkIn(lookupScope),
-            Effect.flatMap(Fiber.join),
-            Effect.timeoutOption(FORGE_LOOKUP_WAIT),
-            Effect.map(Option.getOrUndefined),
+        ? [undefined, undefined]
+        : yield* Effect.all(
+            [
+              answered(Cache.get(forgeOfThread, limited.thread.threadId)),
+              answered(Cache.get(tracksRepositoriesOfThread, limited.thread.threadId)),
+            ],
+            { concurrency: "unbounded" },
           );
     const toolExposure = parseMcpToolExposureMode(request.headers[MCP_TOOL_EXPOSURE_HEADER]);
     return {
@@ -413,6 +440,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
       workflows,
       origin,
       ...(forge === undefined ? {} : { forge }),
+      ...(trackedRepositories === undefined ? {} : { trackedRepositories }),
       ...(toolExposure === undefined ? {} : { toolExposure }),
     };
   });
