@@ -338,6 +338,14 @@ const T3_TOOL_SENTENCES: ReadonlyMap<string, T3ToolSentence> = new Map<string, T
     },
   ],
   [
+    "Add\nAdding\nAdded\na repository to the thread",
+    {
+      detail: msg(
+        "{status, select, inProgress {Adding a repository to the thread} completed {Added a repository to the thread} failed {Failed to add a repository to the thread} declined {Declined to add a repository to the thread} stopped {Stopped adding a repository to the thread} other {Adding a repository to the thread}}",
+      ),
+    },
+  ],
+  [
     "Get\nGetting\nGot\npreview browser status",
     {
       detail: msg(

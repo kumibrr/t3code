@@ -179,6 +179,16 @@ export class TaskFolders extends Context.Service<
       options: { readonly projectCommands: ProjectCommandsNow },
     ) => Effect.Effect<VcsCreateWorktreeResult | null, TaskFolderError>;
     /**
+     * The tracked repositories a thread's task folder holds, then the ones `addRepository` can
+     * still give it, which have no `worktreePath`. Empty for a path in no task folder.
+     */
+    readonly repositories: (
+      worktreePath: string,
+    ) => Effect.Effect<
+      ReadonlyArray<Omit<TaskFolderRepository, "worktreePath"> & { worktreePath: string | null }>,
+      TaskFolderError
+    >;
+    /**
      * Gives a tracked Git folder its worktree in a thread's task folder, on the thread's branch.
      * `startFromOrigin` defaults to the project's setting for new worktrees.
      */
@@ -186,7 +196,10 @@ export class TaskFolders extends Context.Service<
       readonly threadId: ThreadId;
       readonly repositoryPath: string;
       readonly startFromOrigin?: boolean | undefined;
-    }) => Effect.Effect<TaskFolder, TaskFolderError>;
+    }) => Effect.Effect<
+      { readonly taskFolder: TaskFolder; readonly repository: TaskFolderRepository },
+      TaskFolderError
+    >;
     /** The task folder that is, or contains, `target`. */
     readonly find: (target: string) => Effect.Effect<TaskFolder | null, TaskFolderError>;
     /**
@@ -1467,6 +1480,48 @@ const make = Effect.gen(function* () {
     return { worktree: { path: taskFolder.projectPath, refName: branch } };
   });
 
+  /** Why `folder`, a tracked folder of the project, gets no worktree in `taskFolder`, if so. */
+  const refusedRepository = Effect.fnUntraced(function* (
+    taskFolder: TaskFolder,
+    folder: { readonly name: string; readonly path: string },
+  ) {
+    if (!(yield* isRepository(folder.path))) return `"${folder.path}" is not a Git repository.`;
+    if (yield* isSubmodule(folder.path))
+      return `${folder.name} is a submodule, so it comes with its repository.`;
+    if (folder.path === taskFolder.projectRoot)
+      return `${folder.name} is the project folder itself, so it cannot be added to this thread.`;
+    if (taskFolder.repositories.some((entry) => entry.repositoryPath === folder.path))
+      return `${folder.name} already has a worktree in this thread.`;
+    if (!isWithinRoot(path, folder.path, taskFolder.anchor))
+      return `${folder.name} lies outside the folders this thread's worktree was laid out for. Start a new worktree thread to include it.`;
+    return null;
+  });
+
+  const repositories: TaskFolders["Service"]["repositories"] = Effect.fn(
+    "TaskFolders.repositories",
+  )(function* (worktreePath) {
+    const taskFolder = yield* store.findContaining(worktreePath);
+    if (taskFolder === null) return [];
+    const project = yield* readProject("read", taskFolder.projectId);
+    const addable = yield* Effect.filter(
+      (yield* trackedFolders(project)).map((folder) => ({
+        name: folder.name,
+        path: path.resolve(folder.path),
+      })),
+      (folder) =>
+        refusedRepository(taskFolder, folder).pipe(Effect.map((refusal) => refusal === null)),
+      { concurrency: REPOSITORY_CONCURRENCY },
+    );
+    return [
+      ...taskFolder.repositories,
+      ...addable.map((folder) => ({
+        name: folder.name,
+        repositoryPath: folder.path,
+        worktreePath: null,
+      })),
+    ];
+  });
+
   const addRepository: TaskFolders["Service"]["addRepository"] = Effect.fn(
     "TaskFolders.addRepository",
   )(function* (input) {
@@ -1479,7 +1534,9 @@ const make = Effect.gen(function* () {
     const recordedBranch = thread.branch;
     const startFromOrigin =
       input.startFromOrigin ?? (yield* startsFromOrigin("add-repository", thread.projectId));
-    const found = yield* requireTaskFolder("add-repository", thread.worktreePath);
+    const found = yield* store.findContaining(thread.worktreePath);
+    if (found === null)
+      return yield* refuse("This thread's worktree is a single checkout of one repository.");
     return yield* locked(
       found,
       Effect.gen(function* () {
@@ -1501,16 +1558,11 @@ const make = Effect.gen(function* () {
         );
         if (folder === undefined)
           return yield* refuse(`"${input.repositoryPath}" is not a tracked folder of the project.`);
-        if (!(yield* isRepository(repositoryPath)))
-          return yield* refuse(`"${input.repositoryPath}" is not a Git repository.`);
-        if (yield* isSubmodule(repositoryPath))
-          return yield* refuse(`${folder.name} is a submodule, so it comes with its repository.`);
-        if (taskFolder.repositories.some((entry) => entry.repositoryPath === repositoryPath))
-          return yield* refuse(`${folder.name} already has a worktree in this thread.`);
-        if (!isWithinRoot(path, repositoryPath, taskFolder.anchor))
-          return yield* refuse(
-            `${folder.name} lies outside the folders this thread's worktree was laid out for. Start a new worktree thread to include it.`,
-          );
+        const refusal = yield* refusedRepository(taskFolder, {
+          name: folder.name,
+          path: repositoryPath,
+        });
+        if (refusal !== null) return yield* refuse(refusal);
         const worktreePath = mapped(taskFolder, repositoryPath);
         const insideLinkedProject =
           !taskFolder.projectIsWorktree &&
@@ -1585,12 +1637,10 @@ const make = Effect.gen(function* () {
           ),
           Effect.mapError(fail("add-repository", `Could not create the ${folder.name} worktree`)),
         );
+        const repository = { repositoryPath, worktreePath, name: folder.name };
         const updated: TaskFolder = {
           ...taskFolder,
-          repositories: [
-            ...taskFolder.repositories,
-            { repositoryPath, worktreePath, name: folder.name },
-          ],
+          repositories: [...taskFolder.repositories, repository],
         };
         yield* store
           .put(updated)
@@ -1603,7 +1653,7 @@ const make = Effect.gen(function* () {
               ).pipe(Effect.ignoreCause({ log: true }), Effect.andThen(relink)),
             ),
           );
-        return updated;
+        return { taskFolder: updated, repository };
       }),
     );
   });
@@ -1809,6 +1859,7 @@ const make = Effect.gen(function* () {
     plan,
     create,
     createForProjectFolder,
+    repositories,
     addRepository,
     find: store.findContaining,
     remove,

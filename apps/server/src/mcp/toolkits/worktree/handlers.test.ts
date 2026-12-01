@@ -12,7 +12,9 @@ import {
   ProviderInstanceId,
   type RuntimeMode,
   ThreadId,
+  type TaskFolderRepository,
   type WorktreeMcpHandoffResult,
+  type WorktreeMcpStatusResult,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -77,6 +79,21 @@ const handoffFrom = <A, E>(
       never,
       HandoffServices
     >;
+    /** Moves the thread into a task folder that holds `api`; `web` is tracked and not added. */
+    readonly multiRepoThread: Effect.Effect<
+      {
+        readonly web: string;
+        readonly webWorktree: string;
+        /** Whether the `post-checkout` hook of `web` ran in its worktree. */
+        readonly webHookRan: Effect.Effect<boolean>;
+      },
+      never,
+      HandoffServices
+    >;
+    readonly status: Effect.Effect<WorktreeMcpStatusResult, never, HandoffServices>;
+    readonly addRepository: (
+      repositoryPath: string,
+    ) => Effect.Effect<TaskFolderRepository, never, HandoffServices>;
     readonly writeLayout: Effect.Effect<void>;
     readonly layoutRan: Effect.Effect<boolean>;
     readonly setupScriptRuns: ReadonlyArray<string>;
@@ -96,7 +113,11 @@ const handoffFrom = <A, E>(
     capabilities: new Set(["orchestration", "worktree", "pull-requests", "issues"]),
     issuedAt: 0,
   };
-  const shell = () => ({ ...McpToolAccessTestkit.liveThreadShell(threadId, modes), projectId });
+  const shell = () => ({
+    ...McpToolAccessTestkit.liveThreadShell(threadId, modes),
+    projectId,
+    ...state.thread,
+  });
   const setupScriptRuns: Array<string> = [];
   const git = GitVcsDriver.layer.pipe(
     Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-handoff-" })),
@@ -205,6 +226,63 @@ const handoffFrom = <A, E>(
             (results) =>
               results.at(-1)?.result as WorktreeMcpHandoffResult & { readonly message?: string },
           ),
+          Effect.orDie,
+        ),
+      multiRepoThread: Effect.gen(function* () {
+        const taskFolders = yield* TaskFolders.TaskFolders;
+        const api = path.join(project, "api");
+        const web = path.join(project, "web");
+        for (const repo of [api, web]) {
+          yield* fileSystem.makeDirectory(repo, { recursive: true });
+          yield* run(repo, "init", "-b", "main");
+          yield* run(
+            repo,
+            "-c",
+            "user.email=test@example.test",
+            "-c",
+            "user.name=Test",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "initial",
+          );
+        }
+        const hook = path.join(web, ".git", "hooks", "post-checkout");
+        yield* fileSystem.writeFileString(hook, "#!/bin/sh\ntouch .ran-post-checkout\n");
+        yield* fileSystem.chmod(hook, 0o755);
+        state.trackedFolders = [
+          { name: "api", path: api },
+          { name: "web", path: web },
+        ];
+        const plan = yield* taskFolders.plan({ projectId, repositories: [{ path: api }] });
+        const { taskFolder } = yield* taskFolders.create({
+          plan: plan!,
+          branch: "feature",
+          projectStart: { refName: "main", baseRefName: "main" },
+          startFromOrigin: false,
+          projectCommands: "permitted",
+        });
+        state.thread = { worktreePath: taskFolder.projectPath, branch: "feature" };
+        const webWorktree = path.join(taskFolder.projectPath, "web");
+        return {
+          web,
+          webWorktree,
+          webHookRan: fileSystem
+            .exists(path.join(webWorktree, ".ran-post-checkout"))
+            .pipe(Effect.orDie),
+        };
+      }).pipe(Effect.orDie),
+      status: toolkit.handle("t3_worktree_status", {}).pipe(
+        Stream.unwrap,
+        Stream.runCollect,
+        Effect.map((results) => results.at(-1)?.result as WorktreeMcpStatusResult),
+        Effect.orDie,
+      ),
+      addRepository: (repositoryPath) =>
+        toolkit.handle("t3_worktree_add_repository", { repositoryPath }).pipe(
+          Stream.unwrap,
+          Stream.runCollect,
+          Effect.map((results) => results.at(-1)?.result as TaskFolderRepository),
           Effect.orDie,
         ),
       writeLayout: fileSystem
@@ -339,4 +417,29 @@ it.live("t3_worktree_handoff neither runs nor approves a layout command nobody a
         assert.isFalse(yield* layoutRan);
       }),
   ),
+);
+
+it.live.each([
+  { runtimeMode: "auto", interactionMode: "default" },
+  { runtimeMode: "full-access", interactionMode: "plan" },
+  fullAccess,
+] satisfies ReadonlyArray<Modes>)(
+  "t3_worktree_add_repository from a $runtimeMode/$interactionMode thread runs the repository's hooks only in Full access",
+  (modes) =>
+    handoffFrom(modes, ({ multiRepoThread, status, addRepository }) =>
+      Effect.gen(function* () {
+        const { web, webWorktree, webHookRan } = yield* multiRepoThread;
+        assert.deepInclude((yield* status).repositories, {
+          name: "web",
+          repositoryPath: web,
+          worktreePath: null,
+        });
+
+        const added = yield* addRepository(web);
+
+        assert.deepEqual(added, { name: "web", repositoryPath: web, worktreePath: webWorktree });
+        assert.equal(yield* webHookRan, modes === fullAccess);
+        assert.deepInclude((yield* status).repositories, added);
+      }),
+    ),
 );

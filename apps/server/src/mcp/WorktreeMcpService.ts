@@ -10,6 +10,8 @@ import {
   type WorktreeMcpHandoffResult,
   type WorktreeMcpSetupScriptStatus,
   type WorktreeMcpStatusResult,
+  type WorktreeMcpAddRepositoryInput,
+  type TaskFolderRepository,
   type VcsListRefsInput,
   type VcsListRefsResult,
 } from "@t3tools/contracts";
@@ -28,6 +30,7 @@ import * as ThreadManagementService from "../orchestration-v2/ThreadManagementSe
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { RepositoryHooks } from "../vcs/GitVcsDriver.ts";
 import * as VcsStatusBroadcaster from "../vcs/VcsStatusBroadcaster.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
 import type { McpInvocationScope, McpThreadInvocationScope } from "./McpInvocationContext.ts";
@@ -42,6 +45,10 @@ export class WorktreeMcpService extends Context.Service<
     readonly status: (
       scope: McpInvocationScope,
     ) => Effect.Effect<WorktreeMcpStatusResult, WorktreeMcpFailure>;
+    readonly addRepository: (
+      scope: McpInvocationScope,
+      input: WorktreeMcpAddRepositoryInput,
+    ) => Effect.Effect<TaskFolderRepository, WorktreeMcpFailure>;
     readonly listRefs: (
       input: Omit<VcsListRefsInput, "cwd"> & {
         readonly worktreePath: string | null;
@@ -89,7 +96,7 @@ const make = Effect.gen(function* () {
       ? Effect.fail(
           failure(
             "thread_credential_required",
-            "Worktree handoff and status act as the calling T3 thread, so they need an agent running inside T3 Code.",
+            "This worktree tool acts as the calling T3 thread and needs an agent running inside T3 Code.",
           ),
         )
       : Effect.succeed(scope as McpThreadInvocationScope);
@@ -509,17 +516,47 @@ const make = Effect.gen(function* () {
       const project = yield* loadProject(scope, projection.thread.projectId);
 
       const defaultStartFromOrigin = yield* readDefaultStartFromOrigin(project.id);
+      const { worktreePath } = projection.thread;
 
       const result: WorktreeMcpStatusResult = {
-        attached: projection.thread.worktreePath !== null,
-        worktreePath: projection.thread.worktreePath,
+        attached: worktreePath !== null,
+        worktreePath,
         branch: projection.thread.branch,
         projectWorkspaceRoot: project.workspaceRoot,
         defaultStartFromOrigin,
+        repositories:
+          worktreePath === null
+            ? []
+            : yield* taskFolders
+                .repositories(worktreePath)
+                .pipe(asOperationFailed("Unable to list the thread's repositories")),
       };
       return result;
     },
   );
+
+  const addRepository: WorktreeMcpService["Service"]["addRepository"] = Effect.fn(
+    "WorktreeMcpService.addRepository",
+  )(function* (callerScope, input) {
+    yield* requireCapability(callerScope);
+    const scope = yield* requireThreadScope(callerScope);
+    const { thread } = yield* loadThread(scope);
+    const hooks =
+      TaskFolders.projectCommandsForAgent(thread.linkOrigin, thread, maxRuntimeMode) === "permitted"
+        ? "all"
+        : "none";
+    const { repository } = yield* taskFolders
+      .addRepository({ threadId: thread.id, repositoryPath: input.repositoryPath })
+      .pipe(
+        // As for `pull_request_create`: below Full access, Git runs no repository hook for an agent.
+        Effect.provideService(RepositoryHooks, { _tag: hooks }),
+        // A refusal has no cause: the request was wrong, not the attempt.
+        Effect.mapError((error) =>
+          failure(error.cause === undefined ? "invalid_request" : "operation_failed", error.detail),
+        ),
+      );
+    return repository;
+  });
 
   const listRefs: WorktreeMcpService["Service"]["listRefs"] = Effect.fn(
     "WorktreeMcpService.listRefs",
@@ -532,7 +569,7 @@ const make = Effect.gen(function* () {
     return yield* gitWorkflow.listRefs({ ...refs, cwd });
   });
 
-  return WorktreeMcpService.of({ handoff, status, listRefs });
+  return WorktreeMcpService.of({ handoff, status, addRepository, listRefs });
 });
 
 export const layer: Layer.Layer<

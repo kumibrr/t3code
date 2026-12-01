@@ -30,7 +30,10 @@ import { ScreenContent } from "../../../components/ui/ScreenContent";
 import { SheetPane } from "../../../components/ui/SheetPane";
 import { InspectorSheetContext } from "../../layout/workspace-inspector-sheet";
 import { AppText as Text } from "../../../components/ui/AppText";
+import { useAtomValue } from "@effect/atom-react";
+import { revisionedQuery } from "@t3tools/client-runtime/state/revisionedQuery";
 import { filesystemEnvironment } from "../../../state/filesystem";
+import { environmentThreadDetails } from "../../../state/threads";
 import { useEnvironmentQuery } from "../../../state/query";
 import {
   gitRepositoryRouteParams,
@@ -128,13 +131,20 @@ function GitOverviewSheetContent(props: GitOverviewSheetProps) {
   // A plain folder that tracks repositories has no branch of its own; its turns still have diffs.
   const projectRepositoryCount = selectedThreadProject?.trackedFolders?.length ?? 0;
   const trackedRepositoryCount = isRepo || repository !== undefined ? 0 : projectRepositoryCount;
-  // A worktree thread reaches tracked repositories only through its own task folder.
+  const workspaceMutationId = useAtomValue(
+    environmentThreadDetails.workspaceMutationIdAtom(threadRef),
+  );
+  // A worktree thread reaches tracked repositories only through its own task folder, read under
+  // the workspace mutation id: the thread's agent can add a repository itself.
   const taskFolderQuery = useEnvironmentQuery(
     selectedThread !== null && selectedThreadWorktreePath !== null && projectRepositoryCount > 0
-      ? filesystemEnvironment.taskFolder({
-          environmentId: selectedThread.environmentId,
-          input: { worktreePath: selectedThreadWorktreePath },
-        })
+      ? revisionedQuery(
+          filesystemEnvironment.taskFolder({
+            environmentId: selectedThread.environmentId,
+            input: { worktreePath: selectedThreadWorktreePath },
+          }),
+          workspaceMutationId,
+        )
       : null,
   );
   const taskFolder = taskFolderQuery.data?.taskFolder ?? null;

@@ -9,6 +9,7 @@ import type {
 
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
+import { revisionedQuery } from "@t3tools/client-runtime/state/revisionedQuery";
 
 import type { ComposerThreadTarget, DraftId } from "../../composerDraftStore";
 import { useT3ProjectFileState } from "../../hooks/useT3ProjectFileScripts";
@@ -112,14 +113,18 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
   const project = useProject(scopeProjectRef(props.environmentId, props.projectId));
   const serverConfig = useServerConfigs().get(props.environmentId);
   const tracksFolders = (project?.trackedFolders?.length ?? 0) > 0;
-  // A worktree thread reaches tracked repositories only through its own task folder.
+  // A worktree thread reaches tracked repositories only through its own task folder, read under
+  // the workspace mutation id: the thread's agent can add a repository itself.
   const taskFolderQuery = useEnvironmentQuery(
     // Asked whatever the project tracks now: a thread keeps its task folder when that changes.
     props.isServerThread && props.worktreePath !== null
-      ? filesystemEnvironment.taskFolder({
-          environmentId: props.environmentId,
-          input: { worktreePath: props.worktreePath },
-        })
+      ? revisionedQuery(
+          filesystemEnvironment.taskFolder({
+            environmentId: props.environmentId,
+            input: { worktreePath: props.worktreePath },
+          }),
+          props.workspaceMutationId,
+        )
       : null,
   );
   const taskFolder = taskFolderQuery.data?.taskFolder ?? null;

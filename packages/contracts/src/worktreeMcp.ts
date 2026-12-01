@@ -1,6 +1,12 @@
 import * as Schema from "effect/Schema";
 
 import { GitRefName, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { TaskFolderRepository } from "./workspaceFolders.ts";
+
+export const WorktreeMcpAddRepositoryInput = Schema.Struct({
+  repositoryPath: TaskFolderRepository.fields.repositoryPath,
+});
+export type WorktreeMcpAddRepositoryInput = typeof WorktreeMcpAddRepositoryInput.Type;
 
 /** Uses the managed worktree folder; handoff detaches the provider, ending this turn and resuming there next run. */
 export const WorktreeMcpHandoffInput = Schema.Struct({
@@ -81,6 +87,16 @@ export const WorktreeMcpStatusResult = Schema.Struct({
   projectWorkspaceRoot: TrimmedNonEmptyString,
   defaultStartFromOrigin: Schema.Boolean.annotate({
     description: "`startFromOrigin` default for `t3_worktree_handoff`.",
+  }),
+  repositories: Schema.Array(
+    Schema.Struct({
+      name: TaskFolderRepository.fields.name,
+      repositoryPath: TaskFolderRepository.fields.repositoryPath,
+      worktreePath: Schema.NullOr(TaskFolderRepository.fields.worktreePath),
+    }),
+  ).annotate({
+    description:
+      "A multi-repo worktree thread's tracked repositories. Null `worktreePath`: not checked out here; `t3_worktree_add_repository` adds it.",
   }),
 });
 export type WorktreeMcpStatusResult = typeof WorktreeMcpStatusResult.Type;

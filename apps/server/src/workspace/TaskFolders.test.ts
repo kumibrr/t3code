@@ -1028,11 +1028,32 @@ it.live("adds a repository to an existing task folder on the thread's branch", (
       const late = yield* repository("shop/tools/late");
       const taken = yield* repository("shop/taken");
 
+      const listed = taskFolders
+        .repositories(root)
+        .pipe(
+          Effect.map((entries) =>
+            entries.map((entry) => [entry.repositoryPath, entry.worktreePath]),
+          ),
+        );
+      assert.sameDeepMembers(yield* listed, [
+        [api, path.join(root, "api")],
+        [web, null],
+        [late, null],
+        [taken, null],
+      ]);
+
       const withWeb = yield* taskFolders.addRepository({ threadId, repositoryPath: web });
-      assert.deepEqual(
-        withWeb.repositories.map((entry) => entry.worktreePath),
-        [path.join(root, "api"), path.join(root, "web")],
-      );
+      assert.deepEqual(withWeb.repository, {
+        name: "web",
+        repositoryPath: web,
+        worktreePath: path.join(root, "web"),
+      });
+      assert.sameDeepMembers(yield* listed, [
+        [api, path.join(root, "api")],
+        [web, path.join(root, "web")],
+        [late, null],
+        [taken, null],
+      ]);
       assert.equal(
         yield* run(path.join(root, "web"), "symbolic-ref", "--short", "HEAD"),
         "feature",

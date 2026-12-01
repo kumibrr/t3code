@@ -494,6 +494,23 @@ export function summarizeT3ToolCalls(
           );
       break;
     }
+    case "worktree-add-repository": {
+      const count = countEntities(entityIds("repositoryPath"));
+      label = done
+        ? resolve(
+            msg(
+              "{count, plural, one {Added {count} repository to the thread} other {Added {count} repositories to the thread}}",
+              { count },
+            ),
+          )
+        : resolve(
+            msg(
+              "{count, plural, one {Tried to add {count} repository to the thread} other {Tried to add {count} repositories to the thread}}",
+              { count },
+            ),
+          );
+      break;
+    }
     case "project-read": {
       const count = countEntities(projectIds);
       label = done

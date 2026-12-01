@@ -327,10 +327,13 @@ export default function DiffPanel({
   // Unchanged repositories are listed too: work done outside a turn only shows in these scopes.
   const taskFolderQuery = useEnvironmentQuery(
     visible && tracksFolders && activeThread != null && threadWorktreePath !== null
-      ? filesystemEnvironment.taskFolder({
-          environmentId: activeThread.environmentId,
-          input: { worktreePath: threadWorktreePath },
-        })
+      ? revisionedQuery(
+          filesystemEnvironment.taskFolder({
+            environmentId: activeThread.environmentId,
+            input: { worktreePath: threadWorktreePath },
+          }),
+          workspaceMutationId,
+        )
       : null,
   );
   const projectFoldersQuery = useEnvironmentQuery(
